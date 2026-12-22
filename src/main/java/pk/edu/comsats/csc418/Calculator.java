@@ -21,7 +21,7 @@ public class Calculator {
         return a / b;
     }
     public int score(int x) {
-        return x * 3 + 4;
+        return x * 3 + 5;
     }
 }
 
