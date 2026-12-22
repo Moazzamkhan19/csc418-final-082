@@ -1,0 +1,13 @@
+global:
+  scrape_interval: {{ scrape_interval }}
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets: {{ node_targets | to_json }}
+  - job_name: shopcalc
+    static_configs:
+      - targets: {{ app_targets | to_json }}
