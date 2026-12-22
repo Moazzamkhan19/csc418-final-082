@@ -1,0 +1,119 @@
+- name: Monitoring stack
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    node_exporter_version: "1.8.2"
+    prometheus_version: "2.54.1"
+    scrape_interval: 15s
+    cpu_threshold: 70
+    node_targets: ["localhost:9100"]
+    app_targets: ["localhost:8082"]
+    ne_dir: "/opt/node_exporter-{{ node_exporter_version }}.linux-amd64"
+    prom_dir: "/opt/prometheus-{{ prometheus_version }}.linux-amd64"
+
+  tasks:
+    - name: Create prometheus system user
+      ansible.builtin.user:
+        name: prometheus
+        system: true
+        shell: /sbin/nologin
+
+    - name: Download node_exporter
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        dest: /tmp/node_exporter.tar.gz
+        mode: "0644"
+
+    - name: Unpack node_exporter
+      ansible.builtin.unarchive:
+        src: /tmp/node_exporter.tar.gz
+        dest: /opt
+        remote_src: true
+        creates: "{{ ne_dir }}/node_exporter"
+
+    - name: node_exporter systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node_exporter.service
+        content: |
+          [Unit]
+          Description=Node Exporter
+          After=network.target
+          [Service]
+          User=prometheus
+          ExecStart={{ ne_dir }}/node_exporter
+          Restart=on-failure
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload systemd
+
+    - name: Download Prometheus
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}/prometheus-{{ prometheus_version }}.linux-amd64.tar.gz"
+        dest: /tmp/prometheus.tar.gz
+        mode: "0644"
+
+    - name: Unpack Prometheus
+      ansible.builtin.unarchive:
+        src: /tmp/prometheus.tar.gz
+        dest: /opt
+        remote_src: true
+        creates: "{{ prom_dir }}/prometheus"
+
+    - name: Prometheus directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: prometheus
+        group: prometheus
+        mode: "0755"
+      loop: [/etc/prometheus, /var/lib/prometheus]
+
+    - name: Alert rules (validated with promtool)
+      ansible.builtin.template:
+        src: alert_rules.yml.j2
+        dest: /etc/prometheus/alert_rules.yml
+        validate: "{{ prom_dir }}/promtool check rules %s"
+      notify: Restart prometheus
+
+    - name: prometheus.yml (validated with promtool)
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        validate: "{{ prom_dir }}/promtool check config %s"
+      notify: Restart prometheus
+
+    - name: Prometheus systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/prometheus.service
+        content: |
+          [Unit]
+          Description=Prometheus
+          After=network.target
+          [Service]
+          User=prometheus
+          ExecStart={{ prom_dir }}/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus
+          Restart=on-failure
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload systemd
+
+    - name: Apply pending systemd changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Services running and enabled
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop: [node_exporter, prometheus]
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        state: restarted
